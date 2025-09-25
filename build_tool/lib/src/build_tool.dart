@@ -5,12 +5,19 @@ import 'package:ed25519_edwards/ed25519_edwards.dart';
 import 'package:github/github.dart';
 import 'package:hex/hex.dart';
 import 'package:logging/logging.dart';
+import 'package:path/path.dart' as path;
+import 'package:yaml/yaml.dart';
 
 import 'android_environment.dart';
 import 'build_cmake.dart';
 import 'build_gradle.dart';
 import 'build_pod.dart';
+import 'cache_manager.dart';
+import 'dependency_resolver.dart';
+import 'environment.dart';
+import 'external_config.dart';
 import 'logging.dart';
+import 'manifest_generator.dart';
 import 'options.dart';
 import 'precompile_binaries.dart';
 import 'target.dart';
@@ -31,7 +38,114 @@ abstract class BuildCommand extends Command {
       enableVerboseLogging();
     }
 
+    // Check for external config and process dependencies
+    await _processExternalDependencies();
+
     await runBuildCommand(options);
+  }
+
+  /// Process external dependencies if config.yml exists
+  Future<void> _processExternalDependencies() async {
+    final originalManifestDir = Environment.manifestDir;
+    final configFile = File(path.join(originalManifestDir, 'config.yml'));
+    
+    if (!configFile.existsSync()) {
+      log.fine('No config.yml found, skipping external dependency processing');
+      return;
+    }
+
+    try {
+      log.info('Processing external dependencies from config.yml');
+      
+      final configContent = await configFile.readAsString();
+      final yamlNode = loadYamlNode(configContent);
+      final externalConfig = ExternalConfig.parse(yamlNode);
+      
+      // Initialize cache manager
+      final cacheManager = CacheManager(flutterProjectRoot: Environment.rootProjectDir);
+      await cacheManager.initialize();
+      
+      // Generate config hash for caching
+      final configHash = cacheManager.generateConfigHash(configContent);
+      
+      // Check if we have valid cached dependencies
+      final isCacheValid = await cacheManager.isCacheValid(configHash, configFile.path);
+      Map<String, String> resolvedPaths;
+      String generatedProjectDir;
+      
+      if (isCacheValid) {
+        // Use cached dependencies
+        final cachedPaths = await cacheManager.getCachedDependencies(configHash);
+        final cachedProjectPath = cacheManager.getCachedGeneratedProjectPath(configHash);
+        
+        if (cachedPaths != null && cachedProjectPath != null) {
+          log.info('Using cached external dependencies');
+          resolvedPaths = cachedPaths;
+          generatedProjectDir = cachedProjectPath;
+        } else {
+          // Cache invalid, fall back to fresh resolution
+          log.warning('Cache paths invalid, resolving dependencies fresh');
+          resolvedPaths = await DependencyResolver.resolveDependencies(
+            externalConfig,
+            Environment.targetTempDir,
+          );
+          generatedProjectDir = path.join(Environment.targetTempDir, 'generated_project');
+          await ManifestGenerator.generateProject(
+            externalConfig,
+            resolvedPaths,
+            generatedProjectDir,
+          );
+          
+          // Cache the fresh dependencies
+          await cacheManager.cacheExternalDependencies(
+            configHash: configHash,
+            configPath: configFile.path,
+            resolvedPaths: resolvedPaths,
+            generatedProjectPath: generatedProjectDir,
+          );
+        }
+      } else {
+        // Resolve dependencies fresh
+        resolvedPaths = await DependencyResolver.resolveDependencies(
+          externalConfig,
+          Environment.targetTempDir,
+        );
+        
+        // Generate new manifest and project structure
+        generatedProjectDir = path.join(Environment.targetTempDir, 'generated_project');
+        await ManifestGenerator.generateProject(
+          externalConfig,
+          resolvedPaths,
+          generatedProjectDir,
+        );
+        
+        // Cache the resolved dependencies
+        await cacheManager.cacheExternalDependencies(
+          configHash: configHash,
+          configPath: configFile.path,
+          resolvedPaths: resolvedPaths,
+          generatedProjectPath: generatedProjectDir,
+        );
+      }
+      
+      // Clean up old cache entries periodically
+      await cacheManager.cleanupOldCache();
+      
+      // Set the manifest directory override
+      setManifestDirOverride(generatedProjectDir);
+      
+      log.info('External dependencies processed successfully');
+      log.info('Using generated project at: $generatedProjectDir');
+      
+    } catch (e) {
+      if (e is ConfigException || e is DependencyValidationException || e is GitException) {
+        log.severe('External dependency processing failed: $e');
+        exit(1);
+      } else {
+        log.severe('Unexpected error processing external dependencies: $e');
+        exit(1);
+      }
+    }
   }
 }
 

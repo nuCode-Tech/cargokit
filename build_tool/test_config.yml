@@ -1,0 +1,12 @@
+dependencies:
+  serde:
+    git: "https://github.com/serde-rs/serde.git"
+    tag: "v1.0.190"
+    features: ["derive"]
+
+targets:
+  android: true
+
+build:
+  toolchain: "stable"
+  extra_flags: ["--release"]

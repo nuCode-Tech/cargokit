@@ -1,5 +1,13 @@
 import 'dart:io';
 
+/// Global variable to override manifest directory for external dependencies
+String? _overrideManifestDir;
+
+/// Set the manifest directory override (used by external dependency system)
+void setManifestDirOverride(String? manifestDir) {
+  _overrideManifestDir = manifestDir;
+}
+
 extension on String {
   String resolveSymlink() => File(this).resolveSymbolicLinksSync();
 }
@@ -19,7 +27,8 @@ class Environment {
   static String get outputDir => _getEnvPath('CARGOKIT_OUTPUT_DIR');
 
   /// Path to the crate manifest (containing Cargo.toml).
-  static String get manifestDir => _getEnvPath('CARGOKIT_MANIFEST_DIR');
+  /// Can be overridden by external dependency system.
+  static String get manifestDir => _overrideManifestDir ?? _getEnvPath('CARGOKIT_MANIFEST_DIR');
 
   /// Directory inside root project. Not necessarily root folder. Symlinks are
   /// not resolved on purpose.

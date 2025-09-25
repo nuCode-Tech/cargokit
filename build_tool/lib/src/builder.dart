@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:collection/collection.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
@@ -9,6 +11,7 @@ import 'options.dart';
 import 'rustup.dart';
 import 'target.dart';
 import 'util.dart';
+import 'workspace.dart';
 
 final _log = Logger('builder');
 
@@ -86,15 +89,24 @@ class BuildEnvironment {
     final buildConfiguration =
         parseBuildConfiguration(Environment.configuration);
     final manifestDir = Environment.manifestDir;
+    
+    // Check if this is a workspace selective build
+    final projectConfig = ProjectWorkspaceConfig.load();
+    String actualManifestDir = manifestDir;
+    
+    if (projectConfig != null) {
+      actualManifestDir = _setupSelectiveWorkspace(projectConfig, manifestDir);
+    }
+    
     final crateOptions = CargokitCrateOptions.load(
-      manifestDir: manifestDir,
+      manifestDir: actualManifestDir,
     );
-    final crateInfo = CrateInfo.load(manifestDir);
+    final crateInfo = CrateInfo.load(actualManifestDir);
     return BuildEnvironment(
       configuration: buildConfiguration,
       crateOptions: crateOptions,
       targetTempDir: Environment.targetTempDir,
-      manifestDir: manifestDir,
+      manifestDir: actualManifestDir,
       crateInfo: crateInfo,
       isAndroid: isAndroid,
       androidSdkPath: isAndroid ? Environment.sdkPath : null,
@@ -103,6 +115,45 @@ class BuildEnvironment {
           isAndroid ? int.parse(Environment.minSdkVersion) : null,
       javaHome: isAndroid ? Environment.javaHome : null,
     );
+  }
+
+  /// Sets up a filtered workspace based on selective options
+  /// Returns the path to the filtered workspace manifest directory
+  static String _setupSelectiveWorkspace(
+    ProjectWorkspaceConfig projectConfig,
+    String manifestDir,
+  ) {
+    try {
+      final workspace = Workspace.load(projectConfig.workspacePath);
+      final includedCrates = workspace.resolveIncludedCrates(projectConfig);
+      
+      _log.info('Building selective workspace with crates: ${includedCrates.join(', ')}');
+      
+      // Create filtered workspace in temp directory
+      final tempWorkspaceDir = Directory(path.join(
+        Environment.targetTempDir,
+        'selective_workspace',
+      ));
+      tempWorkspaceDir.createSync(recursive: true);
+      
+      // Generate filtered Cargo.toml
+      final filteredManifest = workspace.generateFilteredManifest(includedCrates);
+      final manifestFile = File(path.join(tempWorkspaceDir.path, 'Cargo.toml'));
+      manifestFile.writeAsStringSync(filteredManifest);
+      
+      // Copy cargokit.yaml from the original location if it exists
+      final originalCargokitConfig = File(path.join(manifestDir, 'cargokit.yaml'));
+      if (originalCargokitConfig.existsSync()) {
+        final newCargokitConfig = File(path.join(tempWorkspaceDir.path, 'cargokit.yaml'));
+        originalCargokitConfig.copySync(newCargokitConfig.path);
+      }
+      
+      return tempWorkspaceDir.path;
+    } catch (e) {
+      _log.warning('Failed to setup selective workspace: $e');
+      _log.info('Falling back to regular build');
+      return manifestDir;
+    }
   }
 }
 
@@ -142,29 +193,41 @@ class RustBuilder {
   Future<String> build() async {
     final extraArgs = _buildOptions?.flags ?? [];
     final manifestPath = path.join(environment.manifestDir, 'Cargo.toml');
+    
+    // Check if this is a workspace build by looking for workspace config
+    final isWorkspaceBuild = _isWorkspaceBuild();
+    
+    final buildArgs = [
+      'run',
+      _toolchain,
+      'cargo',
+      (target.android == null && environment.glibcVersion != null)
+          ? 'zigbuild'
+          : 'build',
+      ...extraArgs,
+      '--manifest-path',
+      manifestPath,
+    ];
+    
+    // For non-workspace builds, specify the package name
+    if (!isWorkspaceBuild) {
+      buildArgs.addAll(['-p', environment.crateInfo.packageName]);
+    }
+    
+    buildArgs.addAll([
+      if (!environment.configuration.isDebug) '--release',
+      '--target',
+      target.rust +
+          ((target.android == null && environment.glibcVersion != null)
+              ? '.${environment.glibcVersion!}'
+              : ""),
+      '--target-dir',
+      environment.targetTempDir,
+    ]);
+    
     runCommand(
       'rustup',
-      [
-        'run',
-        _toolchain,
-        'cargo',
-        (target.android == null && environment.glibcVersion != null)
-            ? 'zigbuild'
-            : 'build',
-        ...extraArgs,
-        '--manifest-path',
-        manifestPath,
-        '-p',
-        environment.crateInfo.packageName,
-        if (!environment.configuration.isDebug) '--release',
-        '--target',
-        target.rust +
-            ((target.android == null && environment.glibcVersion != null)
-                ? '.${environment.glibcVersion!}'
-                : ""),
-        '--target-dir',
-        environment.targetTempDir,
-      ],
+      buildArgs,
       environment: await _buildEnvironment(),
     );
     return path.join(
@@ -172,6 +235,21 @@ class RustBuilder {
       target.rust,
       environment.configuration.rustName,
     );
+  }
+
+  /// Checks if this is a workspace build by examining the manifest
+  bool _isWorkspaceBuild() {
+    try {
+      final manifestFile = File(path.join(environment.manifestDir, 'Cargo.toml'));
+      if (!manifestFile.existsSync()) {
+        return false;
+      }
+      
+      final content = manifestFile.readAsStringSync();
+      return content.contains('[workspace]');
+    } catch (e) {
+      return false;
+    }
   }
 
   Future<Map<String, String>> _buildEnvironment() async {

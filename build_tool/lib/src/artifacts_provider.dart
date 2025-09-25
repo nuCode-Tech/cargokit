@@ -66,21 +66,10 @@ class ArtifactProvider {
       builder.prepare(rustup);
       _log.info('Building ${environment.crateInfo.packageName} for $target');
       final targetDir = await builder.build();
-      // For local build accept both static and dynamic libraries.
-      final artifactNames = <String>{
-        ...getArtifactNames(
-          target: target,
-          libraryName: environment.crateInfo.packageName,
-          aritifactType: AritifactType.dylib,
-          remote: false,
-        ),
-        ...getArtifactNames(
-          target: target,
-          libraryName: environment.crateInfo.packageName,
-          aritifactType: AritifactType.staticlib,
-          remote: false,
-        )
-      };
+      
+      // For workspace builds, we need to find artifacts for all workspace members
+      final artifactNames = _getWorkspaceArtifactNames(target, targetDir);
+      
       final artifacts = artifactNames
           .map((artifactName) => Artifact(
                 path: path.join(targetDir, artifactName),
@@ -212,6 +201,82 @@ class ArtifactProvider {
     } else {
       _log.shout('Signature verification failed! Ignoring binary.');
     }
+  }
+
+  /// Gets artifact names for workspace builds or single crate builds
+  Set<String> _getWorkspaceArtifactNames(Target target, String targetDir) {
+    // Check if this is a workspace build
+    final manifestFile = File(path.join(environment.manifestDir, 'Cargo.toml'));
+    if (!manifestFile.existsSync()) {
+      // Fallback to single crate behavior
+      return _getSingleCrateArtifactNames(target);
+    }
+
+    try {
+      final content = manifestFile.readAsStringSync();
+      final isWorkspace = content.contains('[workspace]');
+      
+      if (isWorkspace) {
+        return _findAllWorkspaceArtifacts(targetDir);
+      } else {
+        return _getSingleCrateArtifactNames(target);
+      }
+    } catch (e) {
+      _log.warning('Failed to determine if this is a workspace build: $e');
+      return _getSingleCrateArtifactNames(target);
+    }
+  }
+
+  /// Gets artifact names for single crate builds (original behavior)
+  Set<String> _getSingleCrateArtifactNames(Target target) {
+    return <String>{
+      ...getArtifactNames(
+        target: target,
+        libraryName: environment.crateInfo.packageName,
+        aritifactType: AritifactType.dylib,
+        remote: false,
+      ),
+      ...getArtifactNames(
+        target: target,
+        libraryName: environment.crateInfo.packageName,
+        aritifactType: AritifactType.staticlib,
+        remote: false,
+      )
+    };
+  }
+
+  /// Finds all artifacts in the target directory for workspace builds
+  Set<String> _findAllWorkspaceArtifacts(String targetDir) {
+    final artifacts = <String>{};
+    final targetDirectory = Directory(targetDir);
+    
+    if (!targetDirectory.existsSync()) {
+      return artifacts;
+    }
+
+    try {
+      // Look for all library files in the target directory
+      final files = targetDirectory
+          .listSync(recursive: false, followLinks: false)
+          .whereType<File>()
+          .where((file) {
+            final name = path.basename(file.path);
+            return name.endsWith('.so') ||
+                   name.endsWith('.dylib') ||
+                   name.endsWith('.dll') ||
+                   name.endsWith('.a') ||
+                   name.endsWith('.lib');
+          })
+          .map((file) => path.basename(file.path))
+          .toSet();
+      
+      artifacts.addAll(files);
+      _log.info('Found workspace artifacts: ${artifacts.join(', ')}');
+    } catch (e) {
+      _log.warning('Failed to scan for workspace artifacts: $e');
+    }
+
+    return artifacts;
   }
 }
 

@@ -1,0 +1,72 @@
+# Cargokit External Dependencies Configuration
+# This file allows you to specify external Rust crates that will be fetched
+# and integrated into your Flutter project build.
+
+# External dependencies section
+dependencies:
+  # Example 1: Git dependency with specific revision and features
+  ltbtl-ffi:
+    git: "https://github.com/your-org/ltbtl-ffi.git"
+    rev: "v0.2.1"  # Can also use 'branch' or 'tag'
+    features:
+      - bdk-feature
+      - bark-feature
+  
+  # Example 2: Git dependency with branch
+  wallet-core:
+    git: "https://github.com/another-org/wallet-core.git"
+    branch: "main"
+    features:
+      - wallet-api
+      - secure-storage
+  
+  # Example 3: Simple version dependency (not yet supported, use git for now)
+  # lightning-utils:
+  #   version: "1.0.0"
+  #   features: ["utils"]
+
+# Target platforms configuration
+targets:
+  # Android configuration
+  android:
+    enabled: true
+    architectures:
+      - arm64-v8a     # 64-bit ARM
+      - armeabi-v7a   # 32-bit ARM
+      - x86_64        # 64-bit Intel (for emulator)
+  
+  # iOS configuration  
+  ios:
+    enabled: true
+    architectures:
+      - arm64   # Physical devices
+      - x86_64  # Simulator (Intel Macs)
+      # Note: Add arm64 simulator support for Apple Silicon Macs
+  
+  # Desktop platforms
+  linux:
+    enabled: false  # Set to true if you want Linux support
+    # architectures: ["x86_64"] # Optional, defaults to host architecture
+  
+  windows:
+    enabled: false  # Set to true if you want Windows support
+    # architectures: ["x86_64"]
+  
+  macos:
+    enabled: false  # Set to true if you want macOS support (beyond iOS)
+    # architectures: ["x86_64", "arm64"]
+
+# Optional: Global build settings
+build:
+  toolchain: "stable"  # Can be "stable", "beta", or "nightly"
+  extra_flags:
+    - "--verbose"      # Add any extra cargo build flags
+    # - "-Z"           # Example for nightly features
+    # - "build-std"
+
+# Notes:
+# 1. All dependencies MUST have flutter_rust_bridge or frb_expose in their Cargo.toml
+# 2. Dependencies are validated before building
+# 3. Git dependencies are cached in the build temporary directory
+# 4. Features are passed directly to cargo build --features
+# 5. Target architectures depend on the platform's supported architectures
